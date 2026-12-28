@@ -1,0 +1,85 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          rm -rf extracted
+          mkdir -p extracted
+          unzip -o muse-accounts-ios.zip -d extracted
+          find extracted -maxdepth 4 -print
+
+      - name: Build MuseAccounts unsigned for iphoneos
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORKSPACE="$(find extracted -name 'MuseAccounts.xcworkspace' -print -quit)"
+          if [ -z "$WORKSPACE" ]; then
+            WORKSPACE="$(find extracted -name '*.xcworkspace' -not -path '*.xcodeproj/*' -print -quit)"
+          fi
+          PROJECT="$(find extracted -name 'MuseAccounts.xcodeproj' -print -quit)"
+          if [ -z "$PROJECT" ]; then
+            PROJECT="$(find extracted -name '*.xcodeproj' -print -quit)"
+          fi
+          if [ -n "$WORKSPACE" ]; then
+            CONTAINER=(-workspace "$WORKSPACE")
+          elif [ -n "$PROJECT" ]; then
+            CONTAINER=(-project "$PROJECT")
+          else
+            echo "No MuseAccounts Xcode project or workspace found in muse-accounts-ios.zip"
+            find extracted -print
+            exit 1
+          fi
+          echo "Using: ${CONTAINER[*]}"
+          xcodebuild "${CONTAINER[@]}" -list
+          SCHEME="$(xcodebuild "${CONTAINER[@]}" -list -json | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d.get("workspace", d.get("project", {})).get("schemes", []); print("MuseAccounts" if "MuseAccounts" in s else (s[0] if s else "MuseAccounts"))')"
+          echo "Scheme: $SCHEME"
+          xcodebuild \
+            "${CONTAINER[@]}" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$(find build -type d -name 'MuseAccounts.app' -path '*Release-iphoneos*' -print -quit)"
+          if [ -z "$APP" ]; then
+            APP="$(find build -type d -name '*.app' -path '*Release-iphoneos*' -print -quit)"
+          fi
+          if [ -z "$APP" ]; then
+            echo "MuseAccounts.app not found after build"
+            find build -maxdepth 6 -print
+            exit 1
+          fi
+          echo "App: $APP"
+          rm -rf Payload MuseAccounts.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/MuseAccounts.app
+          zip -r MuseAccounts.ipa Payload
+          ls -lh MuseAccounts.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseAccounts-ipa
+          path: MuseAccounts.ipa
+          if-no-files-found: error
